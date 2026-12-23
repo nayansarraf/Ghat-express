@@ -1,0 +1,6 @@
+{
+  "name": "Ghat Express",
+  "description": "Offline-first horizontal Indian mountain truck and monsoon trade convoy simulator with suspension physics, story chapters, garage upgrades, and an optional keyless AI Art Studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

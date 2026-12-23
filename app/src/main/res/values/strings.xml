@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">Ghat Express</string>
+    <string name="title_hindi">घाट एक्सप्रेस</string>
+    <string name="title_subtitle">BHARAT PARIVAHAN • EST. 1968</string>
+    <string name="nav_play">PLAY</string>
+    <string name="nav_story">STORY</string>
+    <string name="nav_free_drive">FREE DRIVE</string>
+    <string name="nav_garage">FLEET &amp; GARAGE</string>
+    <string name="nav_art_studio">PRINT STUDIO</string>
+    <string name="nav_settings">SETTINGS</string>
+    <string name="brand_permit_badge">PROUDLY MADE IN INDIA • भारत निर्मित</string>
+    <string name="demo_badge">EARLY DEMO</string>
+</resources>
