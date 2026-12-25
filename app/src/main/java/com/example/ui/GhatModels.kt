@@ -7,6 +7,8 @@ import android.view.Choreographer
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.GhatSynthAudio
+import com.example.data.ProgressManager
+import com.example.data.RouteCheckpoint
 import com.example.data.local.ArtCreationEntity
 import com.example.data.local.ChapterProgressEntity
 import com.example.data.local.GhatDatabase
@@ -60,27 +62,37 @@ sealed interface GhatScreen {
 class GameViewModel(application: Application) : AndroidViewModel(application) {
     private val db = GhatDatabase.getInstance(application)
     val repository = GhatRepository(db.ghatDao())
+    val progressManager = ProgressManager(application)
     val audio = GhatSynthAudio()
 
-    private val _screen = MutableStateFlow<GhatScreen>(GhatScreen.CinematicIntro)
+    private val _screen = MutableStateFlow<GhatScreen>(
+        if (progressManager.introSeen) GhatScreen.IntroHub else GhatScreen.CinematicIntro
+    )
     val screen: StateFlow<GhatScreen> = _screen.asStateFlow()
 
     val profile: StateFlow<PlayerProfileEntity> = repository.profile.stateIn(
-        viewModelScope, SharingStarted.WhileSubscribed(5000), PlayerProfileEntity()
+        viewModelScope, SharingStarted.Eagerly, PlayerProfileEntity(
+            introSeen = progressManager.introSeen,
+            prologueSeen = progressManager.prologueSeen,
+            tutorialCompleted = progressManager.tutorialCompleted
+        )
     )
 
     val chapters: StateFlow<List<ChapterProgressEntity>> = repository.chapters.stateIn(
-        viewModelScope, SharingStarted.WhileSubscribed(5000),
-        GameCatalog.chapters.map { ChapterProgressEntity(it.id, it.id == 1) }
+        viewModelScope, SharingStarted.Eagerly,
+        GameCatalog.chapters.map { ChapterProgressEntity(it.id, it.id <= progressManager.highestUnlockedChapterId) }
     )
 
     val allUpgrades: StateFlow<Map<String, Int>> = repository.allUpgrades.stateIn(
-        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap()
+        viewModelScope, SharingStarted.Eagerly, emptyMap()
     )
 
     val truckConditions: StateFlow<Map<String, TruckConditionEntity>> = repository.conditions.stateIn(
-        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap()
+        viewModelScope, SharingStarted.Eagerly, emptyMap()
     )
+
+    private val _savedCheckpoint = MutableStateFlow<RouteCheckpoint?>(progressManager.loadCheckpoint())
+    val savedCheckpoint: StateFlow<RouteCheckpoint?> = _savedCheckpoint.asStateFlow()
 
     private val _loadingRequest = MutableStateFlow<RouteLoadRequest?>(null)
     val loadingRequest: StateFlow<RouteLoadRequest?> = _loadingRequest.asStateFlow()
@@ -97,6 +109,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private var deliveryRecorded = false
     private var pendingChapterAfterPrologue: ChapterDefinition? = null
     private var pendingChapterIsOriginPrologue: Boolean = false
+    private var lastCheckpointSaveNs: Long = 0L
 
     private val _activeStoryPages = MutableStateFlow(GameCatalog.prologuePages)
     val activeStoryPages: StateFlow<List<com.example.game.ProloguePage>> = _activeStoryPages.asStateFlow()
@@ -128,15 +141,50 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 withContext(Dispatchers.IO) {
                     repository.ensureSeeded()
+                    // Heal Room if ProgressManager recorded a higher unlocked chapter or seen flag before process exit
+                    if (progressManager.highestUnlockedChapterId > 1) {
+                        repository.ensureChaptersUnlockedUpTo(progressManager.highestUnlockedChapterId)
+                    }
+                    if (progressManager.introSeen) repository.markIntroSeen()
+                    if (progressManager.prologueSeen) repository.markPrologueSeen()
+                    if (progressManager.tutorialCompleted) repository.markTutorialCompleted()
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
                 _toastMessage.value = "Loaded with safe local defaults."
             }
+            launch {
+                try {
+                    repository.chapters.collect { list ->
+                        val maxId = GameCatalog.chapters.size
+                        val roomHighest = list.filter { it.unlocked && it.chapterId in 1..maxId }
+                            .maxOfOrNull { it.chapterId } ?: 1
+                        val p = profile.value
+                        progressManager.syncFromRoom(
+                            roomHighestUnlocked = roomHighest,
+                            roomIntroSeen = p.introSeen,
+                            roomPrologueSeen = p.prologueSeen,
+                            roomTutorialDone = p.tutorialCompleted
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                }
+            }
             try {
                 repository.profile.collect { p ->
                     audio.configure(p.soundEnabled, p.sfxVolume, p.ambientVolume)
+                    val maxId = GameCatalog.chapters.size
+                    val roomHighest = chapters.value.filter { it.unlocked && it.chapterId in 1..maxId }
+                        .maxOfOrNull { it.chapterId } ?: 1
+                    progressManager.syncFromRoom(
+                        roomHighestUnlocked = roomHighest,
+                        roomIntroSeen = p.introSeen,
+                        roomPrologueSeen = p.prologueSeen,
+                        roomTutorialDone = p.tutorialCompleted
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -159,6 +207,15 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     fun enterHubFromIntro() {
         audio.playCourtesyChime()
+        progressManager.introSeen = true
+        viewModelScope.launch {
+            try {
+                repository.markIntroSeen()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+            }
+        }
         _screen.value = GhatScreen.IntroHub
     }
 
@@ -171,7 +228,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startPlayableTutorial() {
-        if (profile.value.tutorialCompleted) return
+        if (profile.value.tutorialCompleted || progressManager.tutorialCompleted) return
         val p = profile.value
         val truck = GameCatalog.getTruck(p.selectedTruckId)
         val cfg = DriveConfig(
@@ -224,6 +281,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val targetChapter = pendingChapterAfterPrologue ?: GameCatalog.getChapter(1)
         if (pendingChapterIsOriginPrologue) {
             pendingChapterIsOriginPrologue = false
+            progressManager.prologueSeen = true
             viewModelScope.launch {
                 try {
                     repository.markPrologueSeen()
@@ -262,8 +320,41 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         _screen.value = destination
     }
 
-    private fun persistCurrentConditionIfAny() {
+    private fun saveCheckpointNow(synchronous: Boolean = false) {
         val st = _driveState.value ?: return
+        val chId = st.config.chapterId ?: return
+        if (st.phase != RunPhase.RUNNING && st.phase != RunPhase.PAUSED) return
+        if (st.truckX < 25f || st.truckX >= st.config.lengthMeters - 25f) return
+        val cp = RouteCheckpoint(
+            chapterId = chId,
+            title = st.config.title,
+            truckId = st.config.truck.id,
+            truckX = st.truckX,
+            truckY = st.truckY,
+            lengthMeters = st.config.lengthMeters,
+            fuel = st.fuel,
+            coolantTempC = st.coolantTempC,
+            coolantHealth = st.coolantHealth,
+            hullHealth = st.hullHealth,
+            tireHealth = st.tireHealth,
+            engineOilHealth = st.engineOilHealth,
+            rustLevel = st.rustLevel,
+            driverHealth = st.driverHealth,
+            driverFocus = st.driverFocus,
+            elapsedSec = st.elapsedTime,
+            tollPaidTotal = st.tollPaidTotal,
+            fuelPaidTotal = st.dieselPaidTotal,
+            dhabaPaidTotal = st.chaiPaidTotal,
+            repairPaidTotal = st.repairPaidTotal,
+            savedAtMs = System.currentTimeMillis()
+        )
+        progressManager.saveCheckpoint(cp, synchronous = synchronous)
+        _savedCheckpoint.value = cp
+    }
+
+    private fun persistCurrentConditionIfAny(synchronousCheckpoint: Boolean = false) {
+        val st = _driveState.value ?: return
+        saveCheckpointNow(synchronous = synchronousCheckpoint)
         val tid = st.config.truck.id
         viewModelScope.launch {
             try {
@@ -273,6 +364,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             } catch (_: Throwable) {
             }
         }
+    }
+
+    fun persistProgressOnBackground() {
+        persistCurrentConditionIfAny(synchronousCheckpoint = true)
     }
 
     fun toggleSettings(show: Boolean) { _showSettings.value = show }
@@ -313,13 +408,134 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun continueStory() {
+    fun resolveNextStoryChapterId(): Int {
         val maxId = GameCatalog.chapters.size
-        val next = chapters.value
+        val roomHighest = chapters.value
             .filter { it.unlocked && it.chapterId in 1..maxId }
-            .maxByOrNull { it.chapterId }
-            ?.chapterId ?: 1
-        startChapter(GameCatalog.getChapter(next.coerceIn(1, maxId)))
+            .maxOfOrNull { it.chapterId } ?: 1
+        val highest = maxOf(roomHighest, progressManager.highestUnlockedChapterId).coerceIn(1, maxId)
+        val last = progressManager.lastPlayedChapterId.coerceIn(1, maxId)
+        return if (last in 1..highest) last else highest
+    }
+
+    fun continueStory() {
+        val next = resolveNextStoryChapterId()
+        startChapter(GameCatalog.getChapter(next))
+    }
+
+    fun discardSavedCheckpoint() {
+        progressManager.clearCheckpoint()
+        _savedCheckpoint.value = null
+    }
+
+    fun resumeSavedRun() {
+        val cp = progressManager.loadCheckpoint() ?: run {
+            _savedCheckpoint.value = null
+            continueStory()
+            return
+        }
+        val chId = cp.chapterId ?: run {
+            discardSavedCheckpoint()
+            continueStory()
+            return
+        }
+        val maxId = GameCatalog.chapters.size
+        val chapter = GameCatalog.getChapter(chId.coerceIn(1, maxId))
+        val p = profile.value
+        val truck = GameCatalog.getTruck(cp.truckId)
+        val cfg = DriveConfig(
+            chapterId = chapter.id,
+            title = chapter.title,
+            region = chapter.region,
+            lengthMeters = chapter.lengthMeters,
+            basePayout = chapter.basePayout,
+            truck = truck,
+            biome = chapter.biome,
+            weather = chapter.weather,
+            cargo = chapter.cargo,
+            seed = chapter.seed,
+            mudCount = chapter.mudCount,
+            floodCount = chapter.floodCount,
+            herdCount = chapter.herdCount,
+            rockfallCount = chapter.rockfallCount,
+            trafficCount = scaleTrafficCount(chapter.trafficCount, p.trafficDensity),
+            hasTollNaka = chapter.hasTollNaka,
+            bridgeStartFraction = chapter.bridgeStartFraction,
+            bridgeEndFraction = chapter.bridgeEndFraction,
+            coDriverIntro = chapter.coDriverNote,
+            upgrades = upgradesForTruck(truck.id),
+            paintId = p.selectedPaintId,
+            slogan = p.selectedSlogan,
+            garlandEnabled = p.garlandEnabled,
+            lotusTrimEnabled = p.lotusTrimEnabled,
+            escortConvoyEnabled = p.escortConvoyEnabled,
+            initialTireHealth = cp.tireHealth,
+            initialRustLevel = cp.rustLevel,
+            initialCoolantHealth = cp.coolantHealth,
+            initialHullHealth = cp.hullHealth,
+            initialEngineOilHealth = cp.engineOilHealth,
+            difficultyPreset = p.difficultyPreset,
+            autoAssistSystems = p.autoAssistSystems,
+            missionType = chapter.missionType,
+            missionObjectiveLabel = chapter.missionObjectiveLabel,
+            missionTimeLimitSec = chapter.missionTimeLimitSec,
+            missionTargetInt = chapter.missionTargetInt,
+            missionMinPct = chapter.missionMinPct,
+            storyClosing = chapter.storyClosing,
+            terrainProfile = chapter.terrainProfile,
+            isHaunted = chapter.isHaunted
+        )
+        progressManager.lastPlayedChapterId = chapter.id
+        stopDrivingLoop()
+        loadingJob?.cancel()
+        loadingJob = viewModelScope.launch {
+            try {
+                val (eng, restored) = withContext(Dispatchers.Default) {
+                    val e = GhatPhysicsEngine(cfg)
+                    val base = e.initialState()
+                    val rx = cp.truckX.coerceIn(25f, cfg.lengthMeters - 40f)
+                    val ry = e.roadElevation(rx) + truck.wheelRadius + 0.62f
+                    val st = base.copy(
+                        truckX = rx,
+                        truckY = ry,
+                        fuel = cp.fuel.coerceIn(0.08f, 1f),
+                        coolantTempC = cp.coolantTempC.coerceIn(60f, 118f),
+                        coolantHealth = cp.coolantHealth.coerceIn(0.18f, 1f),
+                        hullHealth = cp.hullHealth.coerceIn(0.15f, 1f),
+                        tireHealth = cp.tireHealth.coerceIn(0.12f, 1f),
+                        engineOilHealth = cp.engineOilHealth.coerceIn(0.20f, 1f),
+                        rustLevel = cp.rustLevel.coerceIn(0f, 1f),
+                        driverHealth = cp.driverHealth.coerceIn(0.15f, 1f),
+                        driverFocus = cp.driverFocus.coerceIn(0.20f, 1f),
+                        elapsedTime = cp.elapsedSec.coerceAtLeast(0f),
+                        tollPaidTotal = cp.tollPaidTotal.coerceAtLeast(0),
+                        dieselPaidTotal = cp.fuelPaidTotal.coerceAtLeast(0),
+                        chaiPaidTotal = cp.dhabaPaidTotal.coerceAtLeast(0),
+                        repairPaidTotal = cp.repairPaidTotal.coerceAtLeast(0),
+                        currentSurface = e.surfaceAt(rx, base.roadSurfaces),
+                        pitStops = base.pitStops.map { ps -> if (ps.x < rx - 8f) ps.copy(used = true) else ps },
+                        radioMessage = "Resumed Ch ${chapter.id} at ${rx.toInt()}m!",
+                        radioTimer = 4.5f
+                    )
+                    e to st
+                }
+                deliveryRecorded = false
+                lastCheckpointSaveNs = 0L
+                physicsEngine = eng
+                _activeEngine.value = eng
+                _driveState.value = restored
+                _hudState.value = restored
+                _screen.value = GhatScreen.Driving
+                audio.setDrivingTelemetry(true, 0.2f, cfg.weather.rainIntensity)
+                startDrivingLoop()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                _toastMessage.value = "Could not resume checkpoint. Starting fresh."
+                discardSavedCheckpoint()
+                startChapter(chapter)
+            }
+        }
     }
 
     private fun scaleTrafficCount(base: Int, density: String): Int = when (density) {
@@ -330,8 +546,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startChapter(chapter: ChapterDefinition, bypassPrologue: Boolean = false) {
         val p = profile.value
+        progressManager.lastPlayedChapterId = chapter.id
         if (!bypassPrologue) {
-            if (!p.prologueSeen) {
+            if (!p.prologueSeen && !progressManager.prologueSeen) {
                 pendingChapterAfterPrologue = chapter
                 pendingChapterIsOriginPrologue = true
                 _activeStoryPages.value = GameCatalog.prologuePages
@@ -498,6 +715,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 deliveryRecorded = false
+                lastCheckpointSaveNs = 0L
+                if (config.chapterId != null) {
+                    progressManager.clearCheckpoint()
+                    _savedCheckpoint.value = null
+                }
                 physicsEngine = eng
                 _activeEngine.value = eng
                 _driveState.value = st
@@ -543,6 +765,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     fun restartCurrentRun() {
         val cur = _driveState.value?.config ?: return
+        progressManager.clearCheckpoint()
+        _savedCheckpoint.value = null
         val p = profile.value
         val truck = GameCatalog.getTruck(p.selectedTruckId)
         val cond = conditionForTruck(truck.id)
@@ -640,6 +864,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                     _hudState.value = next
                 }
 
+                // Periodically persist mid-route checkpoint every ~5s so forced exits don't lose progress
+                if (next.config.chapterId != null && (frameNs - lastCheckpointSaveNs) >= 5_000_000_000L) {
+                    lastCheckpointSaveNs = frameNs
+                    saveCheckpointNow(synchronous = false)
+                }
+
                 val isLuggingNow = next.throttlePressed && engine.roadSlope(next.truckX) > 0.07f && next.gearMode.ordinal >= 2
                 audio.setDrivingTelemetry(
                     driving = true,
@@ -660,9 +890,6 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
                 if (next.phase == RunPhase.DELIVERED && !deliveryRecorded) {
                     deliveryRecorded = true
-                    if (next.config.isTutorialRun) {
-                        _toastMessage.value = "Tutorial complete! +₹500 Rookie Permit Bonus earned."
-                    }
                     val truckId = next.config.truck.id
                     val tireH = next.tireHealth
                     val rustL = next.rustLevel
@@ -674,6 +901,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                     val dist = next.config.lengthMeters
                     val cratesPct = next.cratesPct
                     val res = next.deliveryResult
+                    if (isTut) {
+                        progressManager.tutorialCompleted = true
+                        _toastMessage.value = "Tutorial complete! +₹500 Rookie Permit Bonus earned."
+                    }
+                    if (chId != null) {
+                        progressManager.markChapterCompleted(chId, GameCatalog.chapters.size)
+                        _savedCheckpoint.value = null
+                    }
                     viewModelScope.launch {
                         try {
                             repository.saveTruckCondition(truckId, tireH, rustL, coolH, hullH, oilH)
@@ -696,6 +931,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (next.phase == RunPhase.FAILED && !deliveryRecorded) {
                     deliveryRecorded = true
+                    progressManager.clearCheckpoint()
+                    _savedCheckpoint.value = null
                     val truckId = next.config.truck.id
                     val tireH = next.tireHealth
                     val rustL = next.rustLevel
@@ -847,12 +1084,19 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun togglePause() {
+        var nowPaused = false
         updateDriveAndHud { st ->
             when (st.phase) {
-                RunPhase.RUNNING -> st.copy(phase = RunPhase.PAUSED, throttlePressed = false, brakePressed = false)
+                RunPhase.RUNNING -> {
+                    nowPaused = true
+                    st.copy(phase = RunPhase.PAUSED, throttlePressed = false, brakePressed = false)
+                }
                 RunPhase.PAUSED -> st.copy(phase = RunPhase.RUNNING)
                 else -> st
             }
+        }
+        if (nowPaused) {
+            persistCurrentConditionIfAny(synchronousCheckpoint = true)
         }
     }
 
@@ -901,19 +1145,33 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     fun serviceTruck(action: String, cost: Int) {
         viewModelScope.launch {
             try {
-                val ok = repository.serviceTruck(profile.value.selectedTruckId, action, cost)
+                val tid = profile.value.selectedTruckId
+                val quote = com.example.game.ServicePricing.calculate(
+                    GameCatalog.getTruck(tid),
+                    conditionForTruck(tid)
+                )
+                val actualCost = quote.costForAction(action)
+                if (actualCost <= 0) {
+                    _toastMessage.value = "Already fresh — no service needed."
+                    return@launch
+                }
+                val ok = repository.serviceTruck(tid, action, actualCost)
                 if (ok) {
                     audio.playCourtesyChime()
                     _toastMessage.value = when (action) {
-                        "hull" -> "Dents pulled, bumper straightened & hull painted!"
-                        "oil" -> "Fresh diesel oil & injectors cleaned!"
-                        "wash" -> "Rust blasted & protective coat applied!"
-                        "tires" -> "Fresh high-grip rubber fitted!"
-                        "coolant" -> "Radiator flushed with fresh coolant!"
-                        else -> "Full Bharat Parivahan overhaul complete!"
+                        "hull" -> "Dents pulled, bumper straightened & hull painted (₹$actualCost)!"
+                        "oil" -> "Fresh diesel oil & injectors cleaned (₹$actualCost)!"
+                        "wash" -> "Rust blasted & protective coat applied (₹$actualCost)!"
+                        "tires" -> "Fresh high-grip rubber fitted (₹$actualCost)!"
+                        "coolant" -> "Radiator flushed with fresh coolant (₹$actualCost)!"
+                        else -> if (quote.wornCount == 1) {
+                            "Workshop fixed ${quote.wornParts.first().label} (₹$actualCost)!"
+                        } else {
+                            "Workshop serviced ${quote.wornCount} worn parts (₹$actualCost)!"
+                        }
                     }
                 } else {
-                    _toastMessage.value = "Earn more ₹ for this maintenance service."
+                    _toastMessage.value = "Need ₹$actualCost for this workshop service."
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -944,6 +1202,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     fun resetProgress() {
         viewModelScope.launch {
             try {
+                progressManager.resetAll()
+                _savedCheckpoint.value = null
                 repository.resetGameProgress()
                 _toastMessage.value = "Progress reset cleanly."
             } catch (e: CancellationException) {

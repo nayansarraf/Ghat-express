@@ -92,19 +92,29 @@ class GhatRepository(private val dao: GhatDao) {
         )
     }
 
-    suspend fun serviceTruck(truckId: String, action: String, cost: Int): Boolean {
+    suspend fun serviceTruck(truckId: String, action: String, cost: Int = 0): Boolean {
         val profile = dao.getProfileOnce() ?: PlayerProfileEntity()
-        if (profile.rupees < cost) return false
         val cond = dao.getTruckConditionOnce(truckId) ?: TruckConditionEntity(truckId)
+        val quote = com.example.game.ServicePricing.calculate(GameCatalog.getTruck(truckId), cond)
+        val actualCost = quote.costForAction(action)
+        // Refuse charging or running service when the requested part(s) are already fresh
+        if (actualCost <= 0) return false
+        if (profile.rupees < actualCost) return false
         val next = when (action) {
-            "wash" -> cond.copy(rustLevel = 0f)
-            "tires" -> cond.copy(tireHealth = 1f)
-            "coolant" -> cond.copy(coolantHealth = 1f)
-            "hull" -> cond.copy(hullHealth = 1f)
-            "oil" -> cond.copy(engineOilHealth = 1f)
-            else -> cond.copy(tireHealth = 1f, rustLevel = 0f, coolantHealth = 1f, hullHealth = 1f, engineOilHealth = 1f)
+            "wash" -> if (quote.wash.needsService) cond.copy(rustLevel = 0f) else cond
+            "tires" -> if (quote.tires.needsService) cond.copy(tireHealth = 1f) else cond
+            "coolant" -> if (quote.coolant.needsService) cond.copy(coolantHealth = 1f) else cond
+            "hull" -> if (quote.hull.needsService) cond.copy(hullHealth = 1f) else cond
+            "oil" -> if (quote.oil.needsService) cond.copy(engineOilHealth = 1f) else cond
+            else -> cond.copy(
+                tireHealth = if (quote.tires.needsService) 1f else cond.tireHealth,
+                rustLevel = if (quote.wash.needsService) 0f else cond.rustLevel,
+                coolantHealth = if (quote.coolant.needsService) 1f else cond.coolantHealth,
+                hullHealth = if (quote.hull.needsService) 1f else cond.hullHealth,
+                engineOilHealth = if (quote.oil.needsService) 1f else cond.engineOilHealth
+            )
         }
-        dao.upsertProfile(profile.copy(rupees = profile.rupees - cost))
+        dao.upsertProfile(profile.copy(rupees = profile.rupees - actualCost))
         dao.upsertTruckCondition(next)
         return true
     }
@@ -120,14 +130,38 @@ class GhatRepository(private val dao: GhatDao) {
         )
     }
 
+    suspend fun markIntroSeen() {
+        val current = dao.getProfileOnce() ?: PlayerProfileEntity()
+        if (!current.introSeen) {
+            dao.upsertProfile(current.copy(introSeen = true))
+        }
+    }
+
     suspend fun markTutorialCompleted() {
         val current = dao.getProfileOnce() ?: PlayerProfileEntity()
-        dao.upsertProfile(current.copy(tutorialCompleted = true))
+        if (!current.tutorialCompleted) {
+            dao.upsertProfile(current.copy(tutorialCompleted = true))
+        }
     }
 
     suspend fun markPrologueSeen() {
         val current = dao.getProfileOnce() ?: PlayerProfileEntity()
-        dao.upsertProfile(current.copy(prologueSeen = true))
+        if (!current.prologueSeen) {
+            dao.upsertProfile(current.copy(prologueSeen = true))
+        }
+    }
+
+    suspend fun ensureChaptersUnlockedUpTo(highestUnlockedId: Int) {
+        val maxId = GameCatalog.chapters.size
+        val target = highestUnlockedId.coerceIn(1, maxId)
+        for (id in 1..target) {
+            val prev = dao.getChapterOnce(id)
+            if (prev == null) {
+                dao.upsertChapter(ChapterProgressEntity(id, unlocked = true))
+            } else if (!prev.unlocked) {
+                dao.upsertChapter(prev.copy(unlocked = true))
+            }
+        }
     }
 
     suspend fun updateGameSettings(

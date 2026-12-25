@@ -1039,13 +1039,23 @@ class GhatPhysicsEngine(private val config: DriveConfig) {
         when (ps.type) {
             PitStopType.DIESEL_PUMP -> {
                 val needed = (1f - fuel).coerceAtLeast(0f)
-                cost = (needed * 420f * tierScale.coerceAtMost(1.3f)).toInt().coerceIn(90, 540)
+                val needsFluids = coolantHealth < 0.96f || engineOilHealth < 0.96f
+                cost = when {
+                    needed < 0.04f && !needsFluids -> 0
+                    else -> (needed * 420f * tierScale.coerceAtMost(1.3f)).toInt()
+                        .plus(if (needsFluids) 40 else 0)
+                        .coerceIn(40, 540)
+                }
                 dieselPaid += cost
                 fuel = 1.0f
                 coolantHealth = 1.0f
                 engineOilHealth = (engineOilHealth + 0.35f).coerceAtMost(1f)
                 coolantTempC = (coolantTempC - 18f).coerceAtLeast(70f)
-                msg = "Highway Diesel: \"Tank full, coolant topped & oil checked! (-₹$cost)\""
+                msg = if (cost == 0) {
+                    "Highway Diesel: \"Tank already full & fluids topped — drive safe!\""
+                } else {
+                    "Highway Diesel: \"Tank full, coolant topped & oil checked! (-₹$cost)\""
+                }
             }
             PitStopType.CHAI_DHABA -> {
                 cost = 140
@@ -1062,8 +1072,20 @@ class GhatPhysicsEngine(private val config: DriveConfig) {
                 msg = "Express Pass Toll Plaza: \"Permit verified — barrier lifting! (-₹$cost).\""
             }
             PitStopType.REPAIR_YARD -> {
-                val wearFactor = ((1f - state.hullHealth) + (1f - state.tireHealth) + state.rustLevel * 0.6f).coerceIn(0.25f, 1.5f)
-                cost = (420f + wearFactor * 360f * tierScale.coerceAtMost(1.45f)).toInt().coerceIn(520, 980)
+                val hullWear = (1f - state.hullHealth).coerceIn(0f, 1f)
+                val tireWear = (1f - state.tireHealth).coerceIn(0f, 1f)
+                val rustWear = state.rustLevel.coerceIn(0f, 1f)
+                val coolantWear = (1f - state.coolantHealth).coerceIn(0f, 1f)
+                val oilWear = (1f - state.engineOilHealth).coerceIn(0f, 1f)
+                val strapWear = (1f - state.strapIntegrity).coerceIn(0f, 1f)
+                val totalWear = hullWear + tireWear + rustWear * 0.7f + coolantWear * 0.6f + oilWear * 0.7f + strapWear * 0.4f
+                val damagedCrates = state.crates.count { !it.fallen && it.integrity < 0.96f }
+                cost = if (totalWear < 0.08f && damagedCrates == 0) {
+                    0
+                } else {
+                    val raw = (totalWear * 320f * tierScale.coerceAtMost(1.45f) + damagedCrates * 25f).toInt()
+                    ((raw + 5) / 10 * 10).coerceIn(40, 1280)
+                }
                 repairPaid += cost
                 strap = 1.0f
                 tireHealth = 1.0f
@@ -1072,7 +1094,11 @@ class GhatPhysicsEngine(private val config: DriveConfig) {
                 engineOilHealth = 1.0f
                 driverHealth = (driverHealth + 0.45f).coerceAtMost(1f)
                 brakeTemp = (brakeTemp - 0.45f).coerceAtLeast(0.08f)
-                msg = "Mistry Ji: \"Hull welded, oil changed, tires patched & rust washed! (-₹$cost)\""
+                msg = if (cost == 0) {
+                    "Mistry Ji: \"Rig looks fresh — quick check done, ₹0 charged!\""
+                } else {
+                    "Mistry Ji: \"Only worn parts serviced & straps tightened! (-₹$cost)\""
+                }
             }
         }
         val repairedHull = if (ps.type == PitStopType.REPAIR_YARD) 1.0f else state.hullHealth

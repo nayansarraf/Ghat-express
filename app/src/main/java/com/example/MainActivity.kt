@@ -113,6 +113,10 @@ class MainActivity : ComponentActivity() {
                             GhatScreen.IntroHub -> {
                                 val maxId = GameCatalog.chapters.size
                                 val completedCount = chapters.count { it.chapterId in 1..maxId && it.bestStars > 0 }
+                                val savedCheckpoint by gameViewModel.savedCheckpoint.collectAsStateWithLifecycle()
+                                val nextChapterId = remember(chapters, profile.prologueSeen, savedCheckpoint) {
+                                    gameViewModel.resolveNextStoryChapterId()
+                                }
                                 IntroHubScreen(
                                     profile = profile,
                                     completedChapters = completedCount,
@@ -123,7 +127,10 @@ class MainActivity : ComponentActivity() {
                                     onOpenArtStudio = { gameViewModel.navigateTo(GhatScreen.ArtStudio) },
                                     onOpenTutorial = { gameViewModel.startPlayableTutorial() },
                                     onToggleMute = { gameViewModel.toggleMute() },
-                                    onOpenSettings = { gameViewModel.toggleSettings(true) }
+                                    onOpenSettings = { gameViewModel.toggleSettings(true) },
+                                    nextChapterId = nextChapterId,
+                                    savedCheckpoint = savedCheckpoint,
+                                    onResumeCheckpoint = { gameViewModel.resumeSavedRun() }
                                 )
                             }
 
@@ -290,7 +297,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        gameViewModel.persistProgressOnBackground()
         gameViewModel.pauseAudio()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        gameViewModel.persistProgressOnBackground()
     }
 
     override fun onResume() {

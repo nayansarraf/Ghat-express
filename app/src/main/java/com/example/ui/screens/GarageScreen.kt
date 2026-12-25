@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.game.ServicePricing
+import java.util.Locale
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -572,85 +574,86 @@ fun GarageScreen(
                         }
 
                         2 -> {
-                            val tierScale = activeTruck.massFactor.coerceIn(0.85f, 2.05f)
-                            val hullBill = (320f * tierScale).toInt().let { (it / 20) * 20 }.coerceIn(320, 1400)
-                            val washBill = (220f * tierScale).toInt().let { (it / 20) * 20 }.coerceIn(220, 860)
-                            val tireBill = (340f * tierScale).toInt().let { (it / 20) * 20 }.coerceIn(340, 1360)
-                            val coolantBill = (240f * tierScale).toInt().let { (it / 20) * 20 }.coerceIn(240, 920)
-                            val oilBill = (280f * tierScale).toInt().let { (it / 20) * 20 }.coerceIn(280, 1100)
-                            val overhaulBill = ((hullBill + washBill + tireBill + coolantBill + oilBill) * 0.72f)
-                                .toInt().let { (it / 20) * 20 }.coerceIn(980, 3800)
+                            val quote = ServicePricing.calculate(activeTruck, condition)
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 item {
-                                    Text("WORKSHOP TELEMETRY • ${activeTruck.name.uppercase()} (${String.format("%.1f", tierScale)}× TIER)", style = MaterialTheme.typography.labelSmall, color = GoldenMarigoldBright)
-                                    Spacer(Modifier.height(4.dp))
                                     Text(
-                                        "Armor ${(activeTruck.chassisArmor * 100).toInt()}% • Drag Cd ${activeTruck.aeroDragCd} • Cooling ${(activeTruck.coolingCapacity * 100).toInt()}% • Rust Shield ${(activeTruck.rustResistance * 100).toInt()}%",
-                                        color = SandstoneMist,
-                                        fontSize = 10.5.sp
+                                        "WORKSHOP SERVICE • ${activeTruck.name.uppercase()} (${String.format(Locale.US, "%.1f", quote.tierScale)}× TIER)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = GoldenMarigoldBright
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    val summaryText = if (quote.hasAnyWork) {
+                                        "${quote.wornCount} of 5 parts need attention • Proportional wear pricing"
+                                    } else {
+                                        "All 5 parts fresh — no service charges right now"
+                                    }
+                                    Text(
+                                        summaryText,
+                                        color = if (quote.hasAnyWork) GoldenMarigoldBright else SuccessJade,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold
                                     )
                                 }
                                 item {
                                     MaintenanceRow(
                                         title = "Hull Body Dent & Paint",
                                         subtitle = "Straightens bumper, removes cab cracks & restores armor",
-                                        health = condition.hullHealth,
-                                        actionLabel = if (condition.hullHealth > 0.96f) "SOLID" else "₹$hullBill",
-                                        enabled = condition.hullHealth <= 0.96f && profile.rupees >= hullBill,
-                                        onAction = { onServiceTruck("hull", hullBill) }
+                                        health = quote.hull.health,
+                                        actionLabel = if (!quote.hull.needsService) "SOLID" else "₹${quote.hull.cost} (${quote.hull.wearPct}%)",
+                                        enabled = quote.hull.needsService && profile.rupees >= quote.hull.cost,
+                                        onAction = { onServiceTruck("hull", quote.hull.cost) }
                                     )
                                 }
                                 item {
                                     MaintenanceRow(
                                         title = "Chassis Rust Wash",
                                         subtitle = "Removes monsoon oxidation & aerodynamic drag",
-                                        health = 1f - condition.rustLevel,
-                                        actionLabel = if (condition.rustLevel < 0.04f) "CLEAN" else "₹$washBill",
-                                        enabled = condition.rustLevel >= 0.04f && profile.rupees >= washBill,
-                                        onAction = { onServiceTruck("wash", washBill) }
+                                        health = quote.wash.health,
+                                        actionLabel = if (!quote.wash.needsService) "CLEAN" else "₹${quote.wash.cost} (${quote.wash.wearPct}%)",
+                                        enabled = quote.wash.needsService && profile.rupees >= quote.wash.cost,
+                                        onAction = { onServiceTruck("wash", quote.wash.cost) }
                                     )
                                 }
                                 item {
                                     MaintenanceRow(
                                         title = "Tire Tread & Patch",
                                         subtitle = "Restores wet grip & prevents mud punctures",
-                                        health = condition.tireHealth,
-                                        actionLabel = if (condition.tireHealth > 0.96f) "NEW" else "₹$tireBill",
-                                        enabled = condition.tireHealth <= 0.96f && profile.rupees >= tireBill,
-                                        onAction = { onServiceTruck("tires", tireBill) }
+                                        health = quote.tires.health,
+                                        actionLabel = if (!quote.tires.needsService) "NEW" else "₹${quote.tires.cost} (${quote.tires.wearPct}%)",
+                                        enabled = quote.tires.needsService && profile.rupees >= quote.tires.cost,
+                                        onAction = { onServiceTruck("tires", quote.tires.cost) }
                                     )
                                 }
                                 item {
                                     MaintenanceRow(
                                         title = "Radiator Coolant Flush",
                                         subtitle = "Prevents boiling on high passes like Spiti & Ladakh",
-                                        health = condition.coolantHealth,
-                                        actionLabel = if (condition.coolantHealth > 0.96f) "FRESH" else "₹$coolantBill",
-                                        enabled = condition.coolantHealth <= 0.96f && profile.rupees >= coolantBill,
-                                        onAction = { onServiceTruck("coolant", coolantBill) }
+                                        health = quote.coolant.health,
+                                        actionLabel = if (!quote.coolant.needsService) "FRESH" else "₹${quote.coolant.cost} (${quote.coolant.wearPct}%)",
+                                        enabled = quote.coolant.needsService && profile.rupees >= quote.coolant.cost,
+                                        onAction = { onServiceTruck("coolant", quote.coolant.cost) }
                                     )
                                 }
                                 item {
                                     MaintenanceRow(
                                         title = "Engine Oil & Injector Clean",
                                         subtitle = "Boosts climb torque & cuts dark diesel soot",
-                                        health = condition.engineOilHealth,
-                                        actionLabel = if (condition.engineOilHealth > 0.96f) "CLEAN" else "₹$oilBill",
-                                        enabled = condition.engineOilHealth <= 0.96f && profile.rupees >= oilBill,
-                                        onAction = { onServiceTruck("oil", oilBill) }
+                                        health = quote.oil.health,
+                                        actionLabel = if (!quote.oil.needsService) "CLEAN" else "₹${quote.oil.cost} (${quote.oil.wearPct}%)",
+                                        enabled = quote.oil.needsService && profile.rupees >= quote.oil.cost,
+                                        onAction = { onServiceTruck("oil", quote.oil.cost) }
                                     )
                                 }
                                 item {
-                                    val needsAny = condition.hullHealth < 0.96f || condition.rustLevel > 0.04f ||
-                                        condition.tireHealth < 0.96f || condition.coolantHealth < 0.96f || condition.engineOilHealth < 0.96f
                                     Button(
-                                        onClick = { onServiceTruck("all", overhaulBill) },
-                                        enabled = profile.rupees >= overhaulBill && needsAny,
+                                        onClick = { onServiceTruck("all", quote.smartBundleCost) },
+                                        enabled = quote.hasAnyWork && profile.rupees >= quote.smartBundleCost,
                                         colors = ButtonDefaults.buttonColors(containerColor = GoldenMarigold, contentColor = SandstoneDusk),
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier.fillMaxWidth().height(48.dp).testTag("garage_full_service_button")
                                     ) {
-                                        Text("FULL BHARAT OVERHAUL (₹$overhaulBill • 28% OFF)", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                        Text(quote.buttonLabelForBundle(), fontWeight = FontWeight.Bold, fontSize = 11.sp)
                                     }
                                 }
                             }

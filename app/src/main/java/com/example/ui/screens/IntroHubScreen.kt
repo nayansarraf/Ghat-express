@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import com.example.R
+import com.example.data.RouteCheckpoint
 import com.example.data.local.PlayerProfileEntity
 import com.example.game.GameCatalog
 import com.example.ui.components.rememberAsyncDrawableBitmap
@@ -94,7 +95,10 @@ fun IntroHubScreen(
     onOpenArtStudio: () -> Unit,
     onOpenTutorial: () -> Unit,
     onToggleMute: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    nextChapterId: Int = 1,
+    savedCheckpoint: RouteCheckpoint? = null,
+    onResumeCheckpoint: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val activeTruck = GameCatalog.getTruck(profile.selectedTruckId)
@@ -140,7 +144,8 @@ fun IntroHubScreen(
 
         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(Color(0xE00E1318), Color(0x990E1318), Color(0x250E1318), Color(0xCC0E1318)))))
 
-        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 24.dp, vertical = 14.dp)) {
+        val hasCheckpoint = savedCheckpoint != null && savedCheckpoint.chapterId != null
+        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 24.dp, vertical = if (hasCheckpoint) 10.dp else 14.dp)) {
             Row(Modifier.fillMaxWidth().align(Alignment.TopCenter), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(
                     Modifier.background(CastIronGlass, RoundedCornerShape(22.dp)).border(1.dp, TarnishedBrass.copy(alpha = 0.72f), RoundedCornerShape(22.dp)).padding(start = 6.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
@@ -194,49 +199,83 @@ fun IntroHubScreen(
                 }
             }
 
-            Row(Modifier.fillMaxSize().padding(top = 52.dp, bottom = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxSize().padding(top = if (hasCheckpoint) 42.dp else 52.dp, bottom = if (hasCheckpoint) 2.dp else 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1.25f), verticalArrangement = Arrangement.Center) {
-                    Text(stringResource(R.string.title_hindi), fontFamily = DevanagariFontFamily, color = GoldenMarigoldBright, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    Text("GHAT\nEXPRESS", fontFamily = DisplayFontFamily, fontWeight = FontWeight.Bold, fontSize = 44.sp, lineHeight = 44.sp, letterSpacing = 4.sp, color = ParchmentCream)
-                    Spacer(Modifier.height(6.dp))
+                    Text(stringResource(R.string.title_hindi), fontFamily = DevanagariFontFamily, color = GoldenMarigoldBright, fontSize = if (hasCheckpoint) 16.sp else 20.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (hasCheckpoint) "GHAT EXPRESS" else "GHAT\nEXPRESS",
+                        fontFamily = DisplayFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = if (hasCheckpoint) 32.sp else 44.sp,
+                        lineHeight = if (hasCheckpoint) 34.sp else 44.sp,
+                        letterSpacing = if (hasCheckpoint) 2.5.sp else 4.sp,
+                        color = ParchmentCream,
+                        maxLines = 2
+                    )
+                    Spacer(Modifier.height(if (hasCheckpoint) 4.dp else 6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Box(Modifier.width(34.dp).height(2.dp).background(GoldenMarigold))
                         Text(stringResource(R.string.title_subtitle), style = MaterialTheme.typography.titleSmall, color = SandstoneMist, letterSpacing = 2.6.sp)
                     }
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(if (hasCheckpoint) 8.dp else 12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         HubStat("TRUCK", activeTruck.name)
                         HubStat("CHAPTERS", "$completedChapters/${GameCatalog.chapters.size}")
                         HubStat("CRATES", "${profile.totalCratesDelivered}")
                     }
-                    Spacer(Modifier.height(20.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Button(
-                            onClick = onContinueStory,
-                            colors = ButtonDefaults.buttonColors(containerColor = GoldenMarigold, contentColor = SandstoneDusk),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.height(54.dp).testTag("play_button")
-                        ) {
-                            Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.size(22.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = if (!profile.prologueSeen) "START JOURNEY" else "PLAY NOW",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontSize = 14.sp,
-                                letterSpacing = 1.2.sp
-                            )
-                        }
-                        if (!profile.tutorialCompleted) {
+                    Spacer(Modifier.height(if (hasCheckpoint) 10.dp else 20.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                             Button(
-                                onClick = onOpenTutorial,
-                                colors = ButtonDefaults.buttonColors(containerColor = CastIronGlass, contentColor = GoldenMarigoldBright),
-                                border = androidx.compose.foundation.BorderStroke(1.2.dp, GoldenMarigoldBright),
+                                onClick = onContinueStory,
+                                colors = ButtonDefaults.buttonColors(containerColor = GoldenMarigold, contentColor = SandstoneDusk),
                                 shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.height(54.dp).testTag("tutorial_button")
+                                modifier = Modifier.height(if (hasCheckpoint) 48.dp else 54.dp).testTag("play_button")
                             ) {
-                                Icon(Icons.Filled.School, null, modifier = Modifier.size(19.dp))
+                                Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.size(20.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("TUTORIAL", style = MaterialTheme.typography.labelLarge, fontSize = 13.sp, letterSpacing = 1.sp)
+                                val playLabel = when {
+                                    !profile.prologueSeen -> "START JOURNEY"
+                                    nextChapterId > 1 || completedChapters > 0 -> "CONTINUE CH $nextChapterId"
+                                    else -> "PLAY CH 1"
+                                }
+                                Text(
+                                    text = playLabel,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontSize = if (hasCheckpoint) 13.sp else 14.sp,
+                                    letterSpacing = 1.sp
+                                )
+                            }
+                            if (!profile.tutorialCompleted) {
+                                Button(
+                                    onClick = onOpenTutorial,
+                                    colors = ButtonDefaults.buttonColors(containerColor = CastIronGlass, contentColor = GoldenMarigoldBright),
+                                    border = androidx.compose.foundation.BorderStroke(1.2.dp, GoldenMarigoldBright),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.height(if (hasCheckpoint) 48.dp else 54.dp).testTag("tutorial_button")
+                                ) {
+                                    Icon(Icons.Filled.School, null, modifier = Modifier.size(19.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("TUTORIAL", style = MaterialTheme.typography.labelLarge, fontSize = 13.sp, letterSpacing = 1.sp)
+                                }
+                            }
+                        }
+                        if (savedCheckpoint != null && savedCheckpoint.chapterId != null) {
+                            Button(
+                                onClick = onResumeCheckpoint,
+                                colors = ButtonDefaults.buttonColors(containerColor = CastIronGlass, contentColor = ParchmentCream),
+                                border = androidx.compose.foundation.BorderStroke(1.2.dp, GoldenMarigold),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.height(48.dp).testTag("resume_checkpoint_button")
+                            ) {
+                                Icon(Icons.Filled.PlayArrow, null, tint = GoldenMarigoldBright, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "RESUME CH ${savedCheckpoint.chapterId} (${savedCheckpoint.truckX.toInt()}m)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontSize = 12.sp,
+                                    letterSpacing = 0.8.sp
+                                )
                             }
                         }
                     }
